@@ -230,6 +230,7 @@ async function fetchVideoInfo(url, platform) {
         
         if (response.ok) {
             const data = await response.json();
+            console.log('API Response:', data); // Debug log
             
             // Parse response berdasarkan platform
             if (data.result && data.result.length > 0) {
@@ -237,23 +238,43 @@ async function fetchVideoInfo(url, platform) {
                 
                 const qualities = [];
                 
-                // Parse video qualities
-                if (videoData.video && videoData.video.length > 0) {
+                // Parse video qualities - cek berbagai struktur response
+                if (videoData.video && Array.isArray(videoData.video) && videoData.video.length > 0) {
                     videoData.video.forEach((vid, index) => {
-                        const qualityLabel = vid.quality || vid.ext || `Kualitas ${index + 1}`;
+                        // Cek berbagai format quality label
+                        const qualityLabel = vid.quality || vid.label || vid.resolution || vid.ext || `Kualitas ${index + 1}`;
+                        const fileSize = vid.size || vid.filesize || vid.file_size;
+                        
                         qualities.push({
                             label: qualityLabel,
-                            quality: vid.quality || vid.ext || 'default',
-                            size: vid.size ? formatFileSize(vid.size) : 'N/A',
-                            url: vid.url || vid.downloadUrl,
-                            format: vid.ext || 'mp4',
-                            index: index
+                            quality: vid.quality || vid.resolution || vid.ext || 'default',
+                            size: fileSize ? formatFileSize(fileSize) : 'N/A',
+                            url: vid.url || vid.downloadUrl || vid.download_url,
+                            format: vid.ext || vid.format || 'mp4',
+                            index: index,
+                            originalData: vid // Simpan data original untuk referensi
                         });
                     });
                 }
                 
-                // Parse audio jika ada (untuk YouTube biasanya ada audio terpisah)
-                if (videoData.audio && videoData.audio.length > 0) {
+                // Parse format alternatif (beberapa API menggunakan format berbeda)
+                if (videoData.formats && Array.isArray(videoData.formats) && videoData.formats.length > 0) {
+                    videoData.formats.forEach((fmt, index) => {
+                        const qualityLabel = fmt.quality || fmt.height || fmt.label || `Kualitas ${index + 1}`;
+                        qualities.push({
+                            label: qualityLabel,
+                            quality: fmt.quality || fmt.height || 'default',
+                            size: fmt.size ? formatFileSize(fmt.size) : 'N/A',
+                            url: fmt.url || fmt.downloadUrl,
+                            format: fmt.ext || 'mp4',
+                            index: qualities.length,
+                            originalData: fmt
+                        });
+                    });
+                }
+                
+                // Parse audio jika ada
+                if (videoData.audio && Array.isArray(videoData.audio) && videoData.audio.length > 0) {
                     videoData.audio.forEach((aud, index) => {
                         qualities.push({
                             label: `Audio ${aud.quality || ''}`.trim() || `Audio ${index + 1}`,
@@ -261,40 +282,45 @@ async function fetchVideoInfo(url, platform) {
                             size: aud.size ? formatFileSize(aud.size) : 'N/A',
                             url: aud.url || aud.downloadUrl,
                             format: aud.ext || 'mp3',
-                            isAudio: true
+                            isAudio: true,
+                            index: qualities.length
                         });
                     });
                 }
                 
-                // Jika tidak ada video/audio, gunakan URL default
+                // Jika tidak ada video/audio, tapi ada URL langsung
                 if (qualities.length === 0 && videoData.url) {
                     qualities.push({
                         label: 'Default',
                         quality: 'default',
-                        size: 'N/A',
-                        url: videoData.url
+                        size: videoData.size ? formatFileSize(videoData.size) : 'N/A',
+                        url: videoData.url,
+                        format: 'mp4',
+                        index: 0
                     });
                 }
                 
-                // Jika masih tidak ada, buat default quality
+                // Jika masih tidak ada, buat default quality dengan URL asli
                 if (qualities.length === 0) {
                     qualities.push({
                         label: 'Default',
                         quality: 'default',
                         size: 'N/A',
                         url: url,
-                        originalUrl: url
+                        originalUrl: url,
+                        index: 0
                     });
                 }
                 
                 return {
                     title: videoData.title || videoData.meta?.title || oembedData?.title || 'Video',
-                    thumbnail: videoData.thumbnail || videoData.meta?.image || oembedData?.thumbnail_url || '',
+                    thumbnail: videoData.thumbnail || videoData.meta?.image || videoData.thumb || oembedData?.thumbnail_url || '',
                     duration: videoData.duration || '',
                     platform: platform,
                     qualities: qualities,
                     downloadUrl: qualities[0]?.url || videoData.url || url,
-                    originalUrl: url
+                    originalUrl: url,
+                    rawData: videoData // Simpan raw data untuk debugging
                 };
             }
         }
@@ -302,13 +328,59 @@ async function fetchVideoInfo(url, platform) {
         console.error('Error fetching video info:', error);
     }
     
-    // Fallback 3: Untuk YouTube, coba generate beberapa opsi kualitas default
+    // Fallback 3: Untuk YouTube, coba fetch info lagi dengan API yang berbeda
     if (platform === 'youtube' && oembedData) {
+        // Coba menggunakan API alternatif untuk YouTube
+        try {
+            // Coba API convert langsung untuk mendapatkan info
+            const convertUrl = `https://api.savefrom.net/api/convert?url=${encodeURIComponent(url)}`;
+            const convertResponse = await fetch(convertUrl);
+            
+            if (convertResponse.ok) {
+                const convertData = await convertResponse.json();
+                console.log('Convert API Response (YouTube):', convertData);
+                
+                if (convertData.result && convertData.result.length > 0) {
+                    const result = convertData.result[0];
+                    const qualities = [];
+                    
+                    if (result.video && Array.isArray(result.video) && result.video.length > 0) {
+                        result.video.forEach((vid, index) => {
+                            const qualityLabel = vid.quality || vid.resolution || vid.height || `Kualitas ${index + 1}`;
+                            qualities.push({
+                                label: qualityLabel,
+                                quality: vid.quality || vid.resolution || vid.height || 'default',
+                                size: vid.size ? formatFileSize(vid.size) : 'N/A',
+                                url: vid.url || vid.downloadUrl || vid.download_url,
+                                format: vid.ext || 'mp4',
+                                index: index
+                            });
+                        });
+                    }
+                    
+                    if (qualities.length > 0) {
+                        return {
+                            title: oembedData.title || 'Video',
+                            thumbnail: oembedData.thumbnail_url || '',
+                            duration: '',
+                            platform: platform,
+                            qualities: qualities,
+                            downloadUrl: qualities[0]?.url,
+                            originalUrl: url
+                        };
+                    }
+                }
+            }
+        } catch (e) {
+            console.log('Convert API tidak berhasil, menggunakan fallback');
+        }
+        
+        // Fallback: generate opsi kualitas yang akan di-convert saat download
         const defaultQualities = [
-            { label: '1080p HD', quality: '1080p', size: 'N/A', url: url },
-            { label: '720p HD', quality: '720p', size: 'N/A', url: url },
-            { label: '480p', quality: '480p', size: 'N/A', url: url },
-            { label: '360p', quality: '360p', size: 'N/A', url: url }
+            { label: '1080p HD', quality: '1080p', size: 'N/A', url: null, needsConversion: true, index: 0 },
+            { label: '720p HD', quality: '720p', size: 'N/A', url: null, needsConversion: true, index: 1 },
+            { label: '480p', quality: '480p', size: 'N/A', url: null, needsConversion: true, index: 2 },
+            { label: '360p', quality: '360p', size: 'N/A', url: null, needsConversion: true, index: 3 }
         ];
         
         return {
@@ -317,7 +389,7 @@ async function fetchVideoInfo(url, platform) {
             duration: '',
             platform: platform,
             qualities: defaultQualities,
-            downloadUrl: url,
+            downloadUrl: null,
             originalUrl: url
         };
     }
@@ -333,10 +405,11 @@ async function fetchVideoInfo(url, platform) {
                 label: 'Default',
                 quality: 'default',
                 size: 'N/A',
-                url: url,
+                url: null,
+                needsConversion: true,
                 originalUrl: url
             }],
-            downloadUrl: url,
+            downloadUrl: null,
             originalUrl: url
         };
     }
@@ -411,25 +484,29 @@ async function handleDownload() {
     downloadBtn.querySelector('span').textContent = 'Memproses Download...';
     
     try {
-        const downloadUrl = selectedQuality.url || currentVideoData.downloadUrl;
         const originalUrl = currentVideoData.originalUrl || videoUrlInput.value.trim();
         const fileExtension = selectedQuality.format || 'mp4';
         const fileName = `${(currentVideoData.title || 'video').replace(/[^a-z0-9]/gi, '_')}.${fileExtension}`;
         
-        if (!downloadUrl) {
-            throw new Error('URL download tidak tersedia');
-        }
-        
         console.log('Downloading with quality:', selectedQuality);
-        console.log('Download URL:', downloadUrl);
+        console.log('Original URL:', originalUrl);
         
-        // Jika URL adalah URL asli (belum di-convert), gunakan API untuk convert
-        if (downloadUrl === originalUrl || !downloadUrl.startsWith('http') || downloadUrl.includes('youtube.com') || downloadUrl.includes('instagram.com') || downloadUrl.includes('tiktok.com')) {
+        // Cek apakah URL sudah valid atau perlu conversion
+        let downloadUrl = selectedQuality.url;
+        const needsConversion = selectedQuality.needsConversion || 
+                               !downloadUrl || 
+                               downloadUrl === originalUrl ||
+                               downloadUrl.includes('youtube.com') ||
+                               downloadUrl.includes('instagram.com') ||
+                               downloadUrl.includes('tiktok.com');
+        
+        if (needsConversion || !downloadUrl) {
             // Gunakan API untuk mendapatkan download link dengan kualitas yang dipilih
             try {
-                // Coba menggunakan API convert dengan parameter kualitas
+                // Coba menggunakan API convert
                 const proxyUrl = `https://api.savefrom.net/api/convert?url=${encodeURIComponent(originalUrl)}`;
                 
+                console.log('Fetching download URL from API...');
                 const response = await fetch(proxyUrl, {
                     method: 'GET',
                     headers: {
@@ -439,59 +516,126 @@ async function handleDownload() {
                 
                 if (response.ok) {
                     const data = await response.json();
+                    console.log('Convert API Response:', data);
                     
-                    // Cari URL dengan kualitas yang sesuai
                     let finalDownloadUrl = null;
                     
                     if (data.result && data.result.length > 0) {
                         const result = data.result[0];
                         
                         // Jika ada array video dengan kualitas
-                        if (result.video && result.video.length > 0) {
+                        if (result.video && Array.isArray(result.video) && result.video.length > 0) {
                             // Cari video dengan kualitas yang dipilih
                             const qualityIndex = selectedQuality.index;
+                            const targetQuality = selectedQuality.quality;
+                            
+                            // Coba match berdasarkan index
                             if (qualityIndex !== undefined && result.video[qualityIndex]) {
-                                finalDownloadUrl = result.video[qualityIndex].url || result.video[qualityIndex].downloadUrl;
+                                finalDownloadUrl = result.video[qualityIndex].url || 
+                                                  result.video[qualityIndex].downloadUrl ||
+                                                  result.video[qualityIndex].download_url;
                             } else {
-                                // Ambil yang pertama atau sesuai kualitas
-                                const matchingVideo = result.video.find(v => 
-                                    v.quality === selectedQuality.quality || 
-                                    v.ext === selectedQuality.format
-                                ) || result.video[0];
-                                finalDownloadUrl = matchingVideo.url || matchingVideo.downloadUrl;
+                                // Coba match berdasarkan quality label
+                                const matchingVideo = result.video.find(v => {
+                                    const vQuality = v.quality || v.resolution || v.height || '';
+                                    return vQuality.includes(targetQuality) || 
+                                           targetQuality.includes(vQuality) ||
+                                           v.ext === selectedQuality.format;
+                                });
+                                
+                                if (matchingVideo) {
+                                    finalDownloadUrl = matchingVideo.url || matchingVideo.downloadUrl || matchingVideo.download_url;
+                                } else {
+                                    // Ambil yang pertama
+                                    finalDownloadUrl = result.video[0].url || result.video[0].downloadUrl || result.video[0].download_url;
+                                }
                             }
-                        } else if (result.url) {
+                        } 
+                        // Cek format alternatif
+                        else if (result.formats && Array.isArray(result.formats) && result.formats.length > 0) {
+                            const matchingFormat = result.formats.find(f => 
+                                f.quality === selectedQuality.quality ||
+                                f.height === selectedQuality.quality
+                            ) || result.formats[0];
+                            finalDownloadUrl = matchingFormat.url || matchingFormat.downloadUrl;
+                        }
+                        // Cek URL langsung
+                        else if (result.url) {
                             finalDownloadUrl = result.url;
                         }
                     }
                     
-                    if (finalDownloadUrl) {
-                        // Download langsung
-                        const link = document.createElement('a');
-                        link.href = finalDownloadUrl;
-                        link.download = fileName;
-                        link.target = '_blank';
-                        link.rel = 'noopener noreferrer';
-                        document.body.appendChild(link);
-                        link.click();
-                        document.body.removeChild(link);
+                    if (finalDownloadUrl && finalDownloadUrl.startsWith('http')) {
+                        console.log('Found download URL:', finalDownloadUrl);
                         
-                        // Reset button
-                        downloadBtn.querySelector('span').textContent = originalBtnText;
-                        downloadBtn.disabled = false;
-                        return;
+                        // Coba download langsung dengan fetch untuk memastikan URL valid
+                        try {
+                            // Test URL dengan HEAD request
+                            const testResponse = await fetch(finalDownloadUrl, { method: 'HEAD', mode: 'no-cors' });
+                            
+                            // Buat link download
+                            const link = document.createElement('a');
+                            link.href = finalDownloadUrl;
+                            link.download = fileName;
+                            link.target = '_blank';
+                            link.rel = 'noopener noreferrer';
+                            
+                            // Untuk CORS issues, gunakan window.open
+                            if (finalDownloadUrl.includes('savefrom.net') || finalDownloadUrl.includes('youtube')) {
+                                window.open(finalDownloadUrl, '_blank');
+                            } else {
+                                document.body.appendChild(link);
+                                link.click();
+                                setTimeout(() => {
+                                    document.body.removeChild(link);
+                                }, 100);
+                            }
+                            
+                            downloadBtn.querySelector('span').textContent = originalBtnText;
+                            downloadBtn.disabled = false;
+                            return;
+                        } catch (linkError) {
+                            console.error('Link download error:', linkError);
+                            // Fallback: buka di tab baru
+                            window.open(finalDownloadUrl, '_blank');
+                            downloadBtn.querySelector('span').textContent = originalBtnText;
+                            downloadBtn.disabled = false;
+                            return;
+                        }
+                    } else {
+                        console.log('No valid download URL found, trying alternative method');
                     }
                 }
             } catch (apiError) {
                 console.error('API convert error:', apiError);
             }
             
-            // Fallback: buka URL di tab baru untuk download manual
-            window.open(originalUrl, '_blank');
+            // Fallback: gunakan service download alternatif
+            // Coba menggunakan yt-dlp API atau service lain
+            try {
+                // Coba menggunakan savefrom.net service page
+                const servicePageUrl = `https://savefrom.net/#url=${encodeURIComponent(originalUrl)}`;
+                
+                // Atau coba API lain
+                const alternativeApiUrl = `https://api.savefrom.net/api/convert?url=${encodeURIComponent(originalUrl)}`;
+                
+                // Buka service page yang akan handle download
+                window.open(servicePageUrl, '_blank');
+                
+                // Show message
+                setTimeout(() => {
+                    alert('Download dimulai di tab baru. Jika tidak otomatis download, klik tombol download di halaman yang terbuka.');
+                }, 500);
+            } catch (fallbackError) {
+                console.error('Fallback error:', fallbackError);
+                showError('Gagal memproses download. Silakan coba lagi atau gunakan service download manual.');
+            }
+            
             downloadBtn.querySelector('span').textContent = originalBtnText;
             downloadBtn.disabled = false;
         } else {
             // Direct download jika URL sudah valid
+            console.log('Using direct download URL:', downloadUrl);
             try {
                 const link = document.createElement('a');
                 link.href = downloadUrl;
@@ -501,7 +645,6 @@ async function handleDownload() {
                 document.body.appendChild(link);
                 link.click();
                 
-                // Tunggu sebentar sebelum remove element
                 setTimeout(() => {
                     document.body.removeChild(link);
                 }, 100);
@@ -509,6 +652,7 @@ async function handleDownload() {
                 downloadBtn.querySelector('span').textContent = originalBtnText;
                 downloadBtn.disabled = false;
             } catch (directError) {
+                console.error('Direct download error:', directError);
                 // Jika direct download gagal, buka di tab baru
                 window.open(downloadUrl, '_blank');
                 downloadBtn.querySelector('span').textContent = originalBtnText;
